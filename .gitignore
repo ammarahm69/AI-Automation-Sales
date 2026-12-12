@@ -1,9 +1,10 @@
 # Dependencies and generated output
 node_modules/
+.npm-cache/
 dist/
 coverage/
 .vite/
-backend/src/generated/prisma/
+src/generated/prisma/
 
 # Local environment files. Keep the examples committed.
 .env

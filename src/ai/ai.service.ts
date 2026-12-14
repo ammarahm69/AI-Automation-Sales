@@ -6,6 +6,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { GoogleGenAI } from '@google/genai';
 import { LeadStatus, MessageRole } from '../generated/prisma/client.js';
+import { AutomationService } from '../automation/automation.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SendMessageDto } from './dto/send-message.dto.js';
 import {
@@ -25,6 +26,7 @@ export class AiService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly automation: AutomationService,
   ) {
     const apiKey = this.config.get<string>('GEMINI_API_KEY');
     if (apiKey) this.client = new GoogleGenAI({ apiKey });
@@ -138,7 +140,9 @@ export class AiService {
       const qualification = qualifyLead(leadDetails);
 
       let lead = existingLead;
+      let becameQualified = false;
       if (lead) {
+        becameQualified = qualification.score >= 70 && (lead.score ?? 0) < 70;
         lead = await transaction.lead.update({
           where: { id: lead.id },
           data: {
@@ -155,6 +159,7 @@ export class AiService {
           },
         });
       } else if (hasUsefulLeadDetails(analysis.lead)) {
+        becameQualified = qualification.score >= 70;
         lead = await transaction.lead.create({
           data: {
             name: leadDetails.name,
@@ -201,9 +206,39 @@ export class AiService {
               status: lead.status,
             }
           : null,
+        qualifiedLeadEvent:
+          becameQualified && lead
+            ? {
+                event: 'lead.qualified' as const,
+                occurredAt: new Date().toISOString(),
+                conversationId: conversation.id,
+                lead: {
+                  id: lead.id,
+                  name: lead.name,
+                  email: lead.email,
+                  phone: lead.phone,
+                  requirements: lead.requirements,
+                  estimatedBudget:
+                    lead.estimatedBudget === null ? null : Number(lead.estimatedBudget),
+                  budgetCurrency: lead.budgetCurrency,
+                  buyingTimeline: lead.buyingTimeline,
+                  temperature: lead.temperature,
+                  score: lead.score ?? qualification.score,
+                  status: lead.status,
+                },
+              }
+            : null,
       };
     });
 
-    return { ...saved, reply: analysis.reply };
+    if (saved.qualifiedLeadEvent) {
+      await this.automation.notifyQualifiedLead(saved.qualifiedLeadEvent);
+    }
+
+    return {
+      conversationId: saved.conversationId,
+      lead: saved.lead,
+      reply: analysis.reply,
+    };
   }
 }
